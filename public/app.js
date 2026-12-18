@@ -235,9 +235,40 @@ function cashflowChart(series) {
 }
 
 /* ---------------- auth screens ---------------- */
-function renderAuth(mode) {
+function renderAuth(mode, opts = {}) {
   const isLogin = mode === 'login';
-  document.title = (isLogin ? 'Log in' : 'Create account') + ' - Vaultly';
+  const isForgot = mode === 'forgot';
+  const isReset = mode === 'reset';
+  const titles = {
+    login: 'Welcome back', register: 'Create your account',
+    forgot: 'Forgot your password?', reset: 'Set a new password',
+  };
+  const subs = {
+    login: 'Log in to see your money at a glance.',
+    register: 'Start tracking income, expenses, budgets and goals, free.',
+    forgot: 'Enter your account email and we will send you a link to reset your password.',
+    reset: 'Choose a new password for your Vaultly account.',
+  };
+  document.title = titles[mode] + ' - Vaultly';
+  const fields = isForgot
+    ? `<div class="field"><label for="f-email">Email</label>
+        <input id="f-email" type="email" autocomplete="email" placeholder="you@example.com" required></div>`
+    : isReset
+    ? `<div class="field"><label for="f-pass">New password</label>
+        <input id="f-pass" type="password" autocomplete="new-password" placeholder="At least 6 characters" required minlength="6"></div>
+      <div class="field"><label for="f-pass2">Confirm new password</label>
+        <input id="f-pass2" type="password" autocomplete="new-password" placeholder="Repeat the new password" required minlength="6"></div>`
+    : `${isLogin ? '' : `<div class="field"><label for="f-name">Full name</label>
+        <input id="f-name" autocomplete="name" placeholder="e.g. Ahmed Khan" required></div>`}
+      <div class="field"><label for="f-email">Email</label>
+        <input id="f-email" type="email" autocomplete="email" placeholder="you@example.com" required></div>
+      <div class="field"><div class="field-label-row"><label for="f-pass">Password</label>
+        ${isLogin ? '<a href="#" id="auth-forgot" class="auth-forgot">Forgot password?</a>' : ''}</div>
+        <input id="f-pass" type="password" autocomplete="${isLogin ? 'current-password' : 'new-password'}"
+          placeholder="${isLogin ? 'Your password' : 'At least 6 characters'}" required minlength="6"></div>`;
+  const btnLabel = isLogin ? 'Log in'
+    : isForgot ? 'Send reset link'
+    : isReset ? 'Set new password' : 'Create free account';
   $('#app').innerHTML = `<div class="auth-wrap">
   <aside class="auth-brand">
     <div class="brand"><div class="logo-mark">V</div><span class="brand-name">Vaultly</span></div>
@@ -253,29 +284,56 @@ function renderAuth(mode) {
   </aside>
   <div class="auth-side"><div class="auth-card">
     <div class="brand"><div class="logo-mark">V</div><span class="brand-name">Vaultly</span></div>
-    <h1>${isLogin ? 'Welcome back' : 'Create your account'}</h1>
-    <p class="sub">${isLogin ? 'Log in to see your money at a glance.' : 'Start tracking income, expenses, budgets and goals, free.'}</p>
+    <h1>${titles[mode]}</h1>
+    <p class="sub">${subs[mode]}</p>
     <div class="form-error" id="auth-error"></div>
+    <div class="form-ok" id="auth-ok"></div>
     <form id="auth-form">
-      ${isLogin ? '' : `<div class="field"><label for="f-name">Full name</label>
-        <input id="f-name" autocomplete="name" placeholder="e.g. Ahmed Khan" required></div>`}
-      <div class="field"><label for="f-email">Email</label>
-        <input id="f-email" type="email" autocomplete="email" placeholder="you@example.com" required></div>
-      <div class="field"><label for="f-pass">Password</label>
-        <input id="f-pass" type="password" autocomplete="${isLogin ? 'current-password' : 'new-password'}"
-          placeholder="${isLogin ? 'Your password' : 'At least 6 characters'}" required minlength="6"></div>
-      <button class="btn btn-primary" id="auth-btn" type="submit">${isLogin ? 'Log in' : 'Create free account'}</button>
+      ${fields}
+      <button class="btn btn-primary" id="auth-btn" type="submit">${btnLabel}</button>
     </form>
     <p class="auth-switch">${isLogin
       ? `New to Vaultly? <a href="#" id="auth-switch">Create an account</a>`
+      : isForgot || isReset
+      ? `Remembered it? <a href="#" id="auth-switch">Back to log in</a>`
       : `Already have an account? <a href="#" id="auth-switch">Log in</a>`}</p>
+    ${isReset ? '<p class="auth-switch" style="margin-top:8px">Link expired? <a href="#" id="auth-new-link">Request a new reset link</a></p>' : ''}
   </div></div></div>`;
-  $('#auth-switch').onclick = e => { e.preventDefault(); renderAuth(isLogin ? 'register' : 'login'); };
+  $('#auth-switch').onclick = e => {
+    e.preventDefault();
+    renderAuth(isLogin ? 'register' : 'login');
+  };
+  const forgotLink = $('#auth-forgot');
+  if (forgotLink) forgotLink.onclick = e => { e.preventDefault(); renderAuth('forgot'); };
+  const newLink = $('#auth-new-link');
+  if (newLink) newLink.onclick = e => { e.preventDefault(); renderAuth('forgot'); };
   $('#auth-form').onsubmit = async e => {
     e.preventDefault();
-    const btn = $('#auth-btn'), errBox = $('#auth-error');
+    const btn = $('#auth-btn'), errBox = $('#auth-error'), okBox = $('#auth-ok');
+    errBox.classList.remove('show'); okBox.classList.remove('show');
+    const fail = msg => {
+      errBox.textContent = msg; errBox.classList.add('show');
+      btn.disabled = false; btn.textContent = btnLabel;
+    };
     btn.disabled = true; btn.textContent = 'Please wait…';
     try {
+      if (isForgot) {
+        const data = await api('POST', '/api/auth/forgot-password', { email: $('#f-email').value });
+        okBox.textContent = data.message ||
+          'If an account exists for this email, a password reset link has been sent.';
+        okBox.classList.add('show');
+        btn.disabled = false; btn.textContent = 'Send again';
+        return;
+      }
+      if (isReset) {
+        const password = $('#f-pass').value, confirm = $('#f-pass2').value;
+        if (!password || password.length < 6) return fail('Password must be at least 6 characters.');
+        if (password !== confirm) return fail('Passwords do not match. Please try again.');
+        await api('POST', '/api/auth/reset-password', { token: opts.token, password });
+        toast('Password reset. Please log in with your new password.');
+        renderAuth('login');
+        return;
+      }
       const body = { email: $('#f-email').value, password: $('#f-pass').value };
       if (!isLogin) body.name = $('#f-name').value;
       const data = await api('POST', isLogin ? '/api/auth/login' : '/api/auth/register', body);
@@ -284,8 +342,7 @@ function renderAuth(mode) {
       toast(isLogin ? `Welcome back, ${data.user.name.split(' ')[0]}!` : 'Account created. Welcome to Vaultly!');
       await enterApp();
     } catch (err) {
-      errBox.textContent = err.message; errBox.classList.add('show');
-      btn.disabled = false; btn.textContent = isLogin ? 'Log in' : 'Create free account';
+      fail(err.message);
     }
   };
 }
@@ -1132,6 +1189,12 @@ window.closeModal = closeModal;
 /* ---------------- boot ---------------- */
 (async function boot() {
   applyTheme();
+  const resetToken = new URLSearchParams(location.search).get('reset_token');
+  if (resetToken) {
+    history.replaceState(null, '', location.pathname);
+    renderAuth('reset', { token: resetToken });
+    return;
+  }
   try {
     const data = await api('GET', '/api/auth/me');
     state.user = data.user; state.settings = data.settings;

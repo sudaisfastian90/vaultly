@@ -123,6 +123,50 @@ Notes:
   says `"database":"sqlite"`, the `DATABASE_URL` variable is missing — add
   it and redeploy.
 
+### Step 4 — Turn on "Forgot password" emails (Resend, free)
+
+The login page has a **Forgot password?** link. For the reset email to
+actually reach users, connect the free email service Resend:
+
+1. Go to [resend.com](https://resend.com) and click **Sign Up** (free
+   plan, no credit card). Verify your email if asked.
+2. In the Resend dashboard, open **API Keys** in the left menu, click
+   **Create API Key**, give it a name like `vaultly`, and click **Add**.
+   Copy the key (it starts with `re_`). You only see it once.
+3. In Vercel, open your project → **Settings** → **Environment
+   Variables** and add:
+   - `RESEND_API_KEY` = the key you just copied
+   - `APP_URL` = your public link, for example
+     `https://vaultly-alpha-eosin.vercel.app` (no slash at the end)
+4. Redeploy so the new variables take effect: **Deployments** → **⋯**
+   menu on the latest deployment → **Redeploy**.
+5. Test it: open your site, click **Forgot password?**, enter your
+   account email, and check your inbox for "Reset your Vaultly password".
+
+Important limits, honestly:
+
+- Resend's free plan includes a monthly sending allowance that is plenty
+  for password resets on a personal launch; check resend.com/pricing for
+  the current numbers.
+- Until you verify your own domain in Resend (**Domains** → **Add
+  Domain**, then add the DNS records it shows), emails are sent from
+  Resend's shared `onboarding@resend.dev` address, which Resend only
+  delivers to your own Resend account email. So for real users to receive
+  reset emails, verify a domain you own and set
+  `EMAIL_FROM=Vaultly <no-reply@yourdomain.com>` in Vercel, then redeploy.
+- If `RESEND_API_KEY` is not set at all, no email is sent. Instead the
+  reset link is written to the server logs: in Vercel open your project →
+  **Logs** and search for `PASSWORD RESET LINK`. You can copy that link
+  and send it to the user yourself as an interim. Treat log links like
+  passwords: anyone with the link can reset that account within 1 hour.
+
+How the reset flow protects accounts: the emailed link contains a random
+token, only its SHA-256 hash is stored in the database, it expires after
+1 hour, it works exactly once, asking for a new link cancels older ones,
+and resetting the password logs the account out on every device. The
+"Forgot password?" form always shows the same message whether or not the
+email has an account, so it cannot be used to discover registered emails.
+
 ### Alternative: Render (or any Node host)
 
 The same code also runs as a normal long-running server. On
@@ -144,6 +188,11 @@ PostgreSQL also works as the database — copy its connection string
   hashed passwords, private data per user. Clicking your profile opens a
   profile window where you can change your password; changing it logs out
   all your other devices.
+- **Forgot password:** the login page links to a reset form that emails a
+  one-time reset link (expires in 1 hour, stored only as a hash, resetting
+  logs out every device). Email is sent through Resend when
+  `RESEND_API_KEY` is set; see Step 4 above for the exact setup and the
+  no-email interim (link in the server logs).
 - **Admin Panel:** the account whose email is set in the `ADMIN_EMAIL`
   environment variable sees an Admin Panel with total users, new signups
   (today / 7 days / 30 days), platform totals and a searchable user list.
@@ -181,7 +230,8 @@ vaultly-saas/
 ├── db.js            # Database adapter: PostgreSQL if DATABASE_URL is set,
 │                    # otherwise local SQLite; schema auto-created on start
 ├── package.json
-├── .env.example     # PORT, JWT_SECRET, DATABASE_URL, DB_PATH, ADMIN_EMAIL
+├── .env.example     # PORT, JWT_SECRET, DATABASE_URL, DB_PATH, ADMIN_EMAIL,
+│                    # RESEND_API_KEY, EMAIL_FROM, APP_URL
 ├── public/
 │   ├── index.html   # app shell
 │   ├── style.css    # design system (light/dark, responsive)
@@ -200,6 +250,9 @@ vaultly-saas/
   checked on the server for every admin request. There is no admin
   password in the code or database, and the admin user list never
   includes password hashes.
+- Password reset tokens are random, stored only as SHA-256 hashes, expire
+  after 1 hour, work once, and are rate-limited per email and per IP.
+  Keep your `RESEND_API_KEY` secret like any other credential.
 - Keep your `DATABASE_URL` secret — anyone who has it can read the database.
   Never commit it to GitHub; only paste it into Vercel's (or Render's)
   Environment Variables.

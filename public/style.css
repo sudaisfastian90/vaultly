@@ -128,6 +128,15 @@ label{font-size:13px;font-weight:650;color:var(--text2);display:block;margin-bot
   padding:11px 13px;border-radius:12px;font-size:14px;font-weight:600;margin-bottom:15px;display:none;
 }
 .form-error.show{display:block;animation:shake .35s ease}
+.form-ok{
+  background:var(--ok-soft);color:var(--accent-deep);border:1px solid rgba(16,185,129,.35);
+  padding:11px 13px;border-radius:12px;font-size:14px;font-weight:600;margin-bottom:15px;display:none;
+}
+[data-theme="dark"] .form-ok{color:var(--accent)}
+.form-ok.show{display:block;animation:authIn .35s var(--ease) both}
+.field-label-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:6px}
+.field-label-row label{margin-bottom:0}
+.auth-forgot{font-size:13.5px;font-weight:650;color:var(--accent2);white-space:nowrap}
 @keyframes shake{0%,100%{transform:none}25%{transform:translateX(-5px)}55%{transform:translateX(5px)}80%{transform:translateX(-3px)}}
 @media(min-width:960px){.auth-brand{display:flex}.auth-card .brand{display:none}}
 

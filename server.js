@@ -11,6 +11,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
@@ -217,6 +218,137 @@ app.post('/api/auth/change-password', requireAuth, h(async (req, res) => {
   // stays logged in here, while every other session is invalidated.
   setAuthCookie(res, updated.id, updated.token_version);
   res.json({ ok: true, user: publicUser(updated) });
+}));
+
+// ---------- forgot / reset password ----------
+// The reset token itself is never stored: only its SHA-256 hash goes in the
+// password_resets table, so a database leak does not hand out working
+// reset links. Tokens expire after 1 hour and work exactly once.
+const RESET_TOKEN_TTL_MS = 60 * 60 * 1000;
+const hashResetToken = token => crypto.createHash('sha256').update(String(token)).digest('hex');
+
+// Best-effort in-memory rate limit for reset requests: at most 3 per email
+// and 10 per IP in any 15 minutes. On serverless each warm instance keeps
+// its own counters, so this slows abuse down rather than stopping it
+// completely; that is acceptable for a personal launch.
+const resetAttempts = new Map();
+function resetRateLimited(email, ip) {
+  const now = Date.now(), windowMs = 15 * 60 * 1000;
+  const check = (key, max) => {
+    const hits = (resetAttempts.get(key) || []).filter(t => now - t < windowMs);
+    hits.push(now);
+    resetAttempts.set(key, hits);
+    return hits.length > max;
+  };
+  const emailLimited = check('email:' + email, 3);
+  const ipLimited = check('ip:' + ip, 10);
+  if (resetAttempts.size > 5000) { // keep the map from growing forever
+    for (const [key, hits] of resetAttempts)
+      if (!hits.some(t => now - t < windowMs)) resetAttempts.delete(key);
+  }
+  return emailLimited || ipLimited;
+}
+
+function resetEmailHtml(name, link) {
+  const safeName = String(name || 'there').replace(/[<>&"]/g, '');
+  return `<!DOCTYPE html>
+<html><body style="margin:0;padding:32px 16px;background:#f4f6fa;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#0b1530">
+  <div style="max-width:480px;margin:0 auto;background:#ffffff;border:1px solid #e3e9f2;border-radius:20px;padding:36px 32px">
+    <div style="font-size:22px;font-weight:800;letter-spacing:-.02em;margin-bottom:24px">
+      <span style="display:inline-block;background:#10b981;color:#ffffff;border-radius:8px;padding:4px 11px;margin-right:8px">V</span>Vaultly
+    </div>
+    <h1 style="font-size:22px;margin:0 0 12px">Reset your password</h1>
+    <p style="color:#33415e;line-height:1.6;margin:0 0 16px">Hi ${safeName}, we received a request to reset the password for your Vaultly account. Click the button below to choose a new password.</p>
+    <p style="margin:24px 0"><a href="${link}" style="display:inline-block;background:#0da678;color:#ffffff;text-decoration:none;font-weight:700;padding:13px 26px;border-radius:12px">Reset password</a></p>
+    <p style="color:#64748b;font-size:14px;line-height:1.6;margin:0 0 8px">This link expires in 1 hour and can be used only once. If you did not ask for this, you can safely ignore this email. Your password will not change.</p>
+    <p style="color:#94a3b8;font-size:13px;line-height:1.6;margin:16px 0 0;word-break:break-all">Button not working? Copy this link into your browser:<br>${link}</p>
+  </div>
+</body></html>`;
+}
+
+async function sendResetEmail(user, link) {
+  const apiKey = process.env.RESEND_API_KEY;
+  if (!apiKey) {
+    // No email service configured yet. Do not fail the request: log the
+    // link with a clear marker so the owner can find it in the hosting
+    // logs (Vercel: Project -> Logs) and pass it to the user as an
+    // interim. Set RESEND_API_KEY to send real emails (see README).
+    console.log(`[vaultly] PASSWORD RESET LINK (email not configured) for ${user.email}: ${link}`);
+    return;
+  }
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        from: process.env.EMAIL_FROM || 'Vaultly <onboarding@resend.dev>',
+        to: [user.email],
+        subject: 'Reset your Vaultly password',
+        html: resetEmailHtml(user.name, link),
+        text: `Hi ${user.name || 'there'},\n\nWe received a request to reset the password for your Vaultly account.\nOpen this link to choose a new password (it expires in 1 hour and works only once):\n\n${link}\n\nIf you did not ask for this, you can safely ignore this email. Your password will not change.\n\nVaultly`,
+      }),
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      console.error(`[vaultly] Password reset email failed (${res.status}): ${detail.slice(0, 300)}`);
+      console.log(`[vaultly] PASSWORD RESET LINK (email send failed) for ${user.email}: ${link}`);
+    }
+  } catch (err) {
+    console.error('[vaultly] Password reset email failed:', err.message);
+    console.log(`[vaultly] PASSWORD RESET LINK (email send failed) for ${user.email}: ${link}`);
+  }
+}
+
+app.post('/api/auth/forgot-password', h(async (req, res) => {
+  // Always the same generic answer, whether or not the email has an
+  // account, so this endpoint cannot be used to probe registered emails.
+  const generic = { ok: true, message: 'If an account exists for this email, a password reset link has been sent.' };
+  const email = String((req.body || {}).email || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.json(generic);
+  if (resetRateLimited(email, req.ip || 'unknown')) return res.json(generic);
+  const user = await db.get('SELECT id,name,email FROM users WHERE email=?', [email]);
+  if (user) {
+    const token = crypto.randomBytes(32).toString('base64url');
+    const now = new Date();
+    await db.tx(async () => {
+      // Any earlier unused link for this account stops working.
+      await db.run('UPDATE password_resets SET used_at=? WHERE user_id=? AND used_at IS NULL',
+        [now.toISOString(), user.id]);
+      await db.run('INSERT INTO password_resets (user_id,token_hash,expires_at,created_at) VALUES (?,?,?,?)',
+        [user.id, hashResetToken(token), new Date(now.getTime() + RESET_TOKEN_TTL_MS).toISOString(), now.toISOString()]);
+    });
+    const appUrl = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
+    const base = /^https?:\/\//.test(appUrl) ? appUrl : `${req.protocol}://${req.get('host')}`;
+    await sendResetEmail(user, `${base}/?reset_token=${encodeURIComponent(token)}`);
+  }
+  res.json(generic);
+}));
+
+app.post('/api/auth/reset-password', h(async (req, res) => {
+  const { token, password } = req.body || {};
+  if (!password || String(password).length < 6)
+    return res.status(400).json({ error: 'Password must be at least 6 characters.' });
+  const invalid = () => res.status(400).json({
+    error: 'This password reset link is invalid or has expired. Please request a new one.',
+  });
+  if (!token || typeof token !== 'string') return invalid();
+  const row = await db.get('SELECT * FROM password_resets WHERE token_hash=?', [hashResetToken(token)]);
+  if (!row || row.used_at || Date.parse(row.expires_at) <= Date.now()) return invalid();
+  const hash = bcrypt.hashSync(String(password), 10);
+  const nowIso = new Date().toISOString();
+  await db.tx(async () => {
+    // Bumping token_version kills every existing session for the account,
+    // exactly like changing the password from the profile window.
+    await db.run('UPDATE users SET password_hash=?, token_version=COALESCE(token_version,0)+1 WHERE id=?',
+      [hash, row.user_id]);
+    await db.run('UPDATE password_resets SET used_at=? WHERE id=?', [nowIso, row.id]);
+    await db.run('UPDATE password_resets SET used_at=? WHERE user_id=? AND used_at IS NULL',
+      [nowIso, row.user_id]);
+  });
+  // Clear any session cookie this browser still holds; it is invalid now.
+  res.setHeader('Set-Cookie', 'vaultly_token=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax' +
+    (process.env.NODE_ENV === 'production' ? '; Secure' : ''));
+  res.json({ ok: true, message: 'Your password has been reset. Please log in with your new password.' });
 }));
 
 // ---------- admin (ADMIN_EMAIL accounts only) ----------
