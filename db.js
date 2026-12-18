@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS users (
   name TEXT NOT NULL,
   email TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
+  token_version INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE TABLE IF NOT EXISTS settings (
@@ -105,6 +106,7 @@ CREATE TABLE IF NOT EXISTS users (
   name TEXT NOT NULL,
   email TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
+  token_version INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (${NOW_TEXT})
 );
 CREATE TABLE IF NOT EXISTS settings (
@@ -226,6 +228,9 @@ async function doInit() {
     pool = new Pool(pgConfig(DATABASE_URL));
     pool.on('error', err => console.error('[vaultly] Postgres pool error:', err.message));
     await pool.query(SCHEMA_PG);
+    // Migration for databases created before token_version existed
+    // (password change invalidates other sessions via this counter).
+    await pool.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0');
     console.log('[vaultly] Database: PostgreSQL (DATABASE_URL)');
   } else {
     let Database;
@@ -245,6 +250,10 @@ async function doInit() {
     sqlite.pragma('journal_mode = WAL');
     sqlite.pragma('foreign_keys = ON');
     sqlite.exec(SCHEMA_SQLITE);
+    // Migration for databases created before token_version existed.
+    const userCols = sqlite.prepare('PRAGMA table_info(users)').all().map(c => c.name);
+    if (!userCols.includes('token_version'))
+      sqlite.exec('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0');
     console.log('[vaultly] Database: SQLite file (set DATABASE_URL for PostgreSQL)');
   }
 }

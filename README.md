@@ -98,6 +98,10 @@ needed for either of them.**
    - `JWT_SECRET` = a long random secret you make up (30+ characters of
      letters and numbers)
    - `NODE_ENV` = `production`
+   - `ADMIN_EMAIL` = your own email address (the one you will register
+     with). This account gets the **Admin Panel** inside the app: total
+     users, new signups and the full user list. If you skip it, nobody
+     is an admin and the panel stays hidden for everyone.
 6. Click **Deploy** and wait a minute or two. When Vercel says
    **Congratulations**, click **Continue to Dashboard**, then click the
    **Visit** button (or the link under **Domains**). Your public link looks
@@ -136,7 +140,18 @@ PostgreSQL also works as the database — copy its connection string
 
 ## 3. Features
 
-- **Accounts:** register / login / logout, hashed passwords, private data per user
+- **Accounts:** register / login / logout (with a Yes/No confirmation),
+  hashed passwords, private data per user. Clicking your profile opens a
+  profile window where you can change your password; changing it logs out
+  all your other devices.
+- **Admin Panel:** the account whose email is set in the `ADMIN_EMAIL`
+  environment variable sees an Admin Panel with total users, new signups
+  (today / 7 days / 30 days), platform totals and a searchable user list.
+  Nobody else can open it: the API checks admin status on the server and
+  returns 403 for regular users. To enable it on Vercel: Project ->
+  Settings -> Environment Variables -> add `ADMIN_EMAIL` with your email,
+  then redeploy (Deployments -> latest deployment -> Redeploy), then log
+  in with that email.
 - **Dashboard:** balance, income, expenses, savings, savings rate, budget
   remaining (with last-month comparison), income-vs-expenses bars, expense
   donut, daily spending trend, monthly cash flow, recent transactions
@@ -162,11 +177,11 @@ PostgreSQL also works as the database — copy its connection string
 vaultly-saas/
 ├── server.js        # Express API + auth (all routes); `npm start` locally/Render
 ├── api/index.js     # Vercel serverless entry point (exports the Express app)
-├── vercel.json      # Vercel routing: all requests -> api/index.js
+├── vercel.json      # Vercel routing: public/ served by CDN, /api/* -> api/index.js
 ├── db.js            # Database adapter: PostgreSQL if DATABASE_URL is set,
 │                    # otherwise local SQLite; schema auto-created on start
 ├── package.json
-├── .env.example     # PORT, JWT_SECRET, DATABASE_URL, DB_PATH
+├── .env.example     # PORT, JWT_SECRET, DATABASE_URL, DB_PATH, ADMIN_EMAIL
 ├── public/
 │   ├── index.html   # app shell
 │   ├── style.css    # design system (light/dark, responsive)
@@ -181,6 +196,10 @@ vaultly-saas/
 - Every database query filters by the logged-in `user_id`; users cannot see
   or modify each other's records.
 - Always set a strong `JWT_SECRET` and `NODE_ENV=production` when hosting.
+- Admin access comes only from the `ADMIN_EMAIL` environment variable,
+  checked on the server for every admin request. There is no admin
+  password in the code or database, and the admin user list never
+  includes password hashes.
 - Keep your `DATABASE_URL` secret — anyone who has it can read the database.
   Never commit it to GitHub; only paste it into Vercel's (or Render's)
   Environment Variables.

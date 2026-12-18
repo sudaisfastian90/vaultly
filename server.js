@@ -1,6 +1,6 @@
 'use strict';
 /**
- * Vaultly SaaS — multi-user premium expense tracker.
+ * Vaultly SaaS - multi-user premium expense tracker.
  * Node + Express. JWT auth in httpOnly cookie.
  * EVERY query is scoped by user_id so users can never see each other's data.
  *
@@ -27,7 +27,13 @@ try { // tiny .env loader (no dependency needed)
 } catch (_) {}
 const PORT = process.env.PORT || 3000;
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-only-secret-change-in-production';
-if (!process.env.JWT_SECRET) console.warn('[vaultly] WARNING: JWT_SECRET not set — using dev secret. Set it in production!');
+if (!process.env.JWT_SECRET) console.warn('[vaultly] WARNING: JWT_SECRET not set - using dev secret. Set it in production!');
+// Admin accounts are decided ONLY by the ADMIN_EMAIL environment variable
+// (one email, or several separated by commas). If it is not set, nobody is
+// an admin: the admin API fails closed with 403 for every account.
+const ADMIN_EMAILS = new Set(String(process.env.ADMIN_EMAIL || '')
+  .split(',').map(e => e.trim().toLowerCase()).filter(Boolean));
+const isAdmin = email => ADMIN_EMAILS.has(String(email || '').trim().toLowerCase());
 
 const db = require('./db');
 
@@ -86,8 +92,8 @@ function parseCookies(req) {
   }
   return out;
 }
-function setAuthCookie(res, userId) {
-  const token = jwt.sign({ sub: userId }, JWT_SECRET, { expiresIn: '30d' });
+function setAuthCookie(res, userId, tokenVersion = 0) {
+  const token = jwt.sign({ sub: userId, tv: tokenVersion || 0 }, JWT_SECRET, { expiresIn: '30d' });
   res.setHeader('Set-Cookie',
     `vaultly_token=${token}; HttpOnly; Path=/; Max-Age=${30 * 24 * 3600}; SameSite=Lax` +
     (process.env.NODE_ENV === 'production' ? '; Secure' : ''));
@@ -99,12 +105,22 @@ const requireAuth = h(async (req, res, next) => {
     if (!token) return res.status(401).json({ error: 'Please log in first.' });
     payload = jwt.verify(token, JWT_SECRET);
   } catch (_) { return res.status(401).json({ error: 'Session expired. Please log in again.' }); }
-  const user = await db.get('SELECT id,name,email,created_at FROM users WHERE id=?', [payload.sub]);
+  const user = await db.get('SELECT id,name,email,created_at,token_version FROM users WHERE id=?', [payload.sub]);
   if (!user) return res.status(401).json({ error: 'Session expired. Please log in again.' });
+  // Changing the password bumps token_version, which instantly invalidates
+  // every session token issued before the change (other devices included).
+  // Tokens issued before this feature existed have no tv and count as 0.
+  if ((payload.tv || 0) !== (user.token_version || 0))
+    return res.status(401).json({ error: 'Session expired. Please log in again.' });
   req.user = user;
   next();
 });
-const publicUser = u => ({ id: u.id, name: u.name, email: u.email, created_at: u.created_at });
+const requireAdmin = (req, res, next) => {
+  if (!isAdmin(req.user && req.user.email))
+    return res.status(403).json({ error: 'Admin access only.' });
+  next();
+};
+const publicUser = u => ({ id: u.id, name: u.name, email: u.email, created_at: u.created_at, is_admin: isAdmin(u.email) });
 async function getSettings(userId) {
   let s = await db.get('SELECT * FROM settings WHERE user_id=?', [userId]);
   if (!s) {
@@ -158,7 +174,7 @@ app.post('/api/auth/register', h(async (req, res) => {
   }
   await seedUser(userId);
   const user = await db.get('SELECT * FROM users WHERE id=?', [userId]);
-  setAuthCookie(res, user.id);
+  setAuthCookie(res, user.id, user.token_version);
   res.status(201).json({ user: publicUser(user), settings: await getSettings(user.id) });
 }));
 
@@ -166,10 +182,10 @@ app.post('/api/auth/login', h(async (req, res) => {
   const { email, password } = req.body || {};
   if (!email || !password) return res.status(400).json({ error: 'Please enter your email and password.' });
   const user = await db.get('SELECT * FROM users WHERE email=?', [String(email).trim().toLowerCase()]);
-  // Same message either way — never reveal whether the email exists.
+  // Same message either way - never reveal whether the email exists.
   if (!user || !bcrypt.compareSync(String(password), user.password_hash))
     return res.status(401).json({ error: 'Invalid email or password.' });
-  setAuthCookie(res, user.id);
+  setAuthCookie(res, user.id, user.token_version);
   res.json({ user: publicUser(user), settings: await getSettings(user.id) });
 }));
 
@@ -181,6 +197,49 @@ app.post('/api/auth/logout', (req, res) => {
 
 app.get('/api/auth/me', requireAuth, h(async (req, res) => {
   res.json({ user: publicUser(req.user), settings: await getSettings(req.user.id) });
+}));
+
+app.post('/api/auth/change-password', requireAuth, h(async (req, res) => {
+  const { current_password, new_password } = req.body || {};
+  if (!current_password) return res.status(400).json({ error: 'Please enter your current password.' });
+  if (!new_password || String(new_password).length < 6)
+    return res.status(400).json({ error: 'New password must be at least 6 characters.' });
+  if (String(new_password) === String(current_password))
+    return res.status(400).json({ error: 'New password must be different from your current password.' });
+  const user = await db.get('SELECT * FROM users WHERE id=?', [req.user.id]);
+  if (!user || !bcrypt.compareSync(String(current_password), user.password_hash))
+    return res.status(401).json({ error: 'Current password is incorrect.' });
+  const hash = bcrypt.hashSync(String(new_password), 10);
+  await db.run('UPDATE users SET password_hash=?, token_version=COALESCE(token_version,0)+1 WHERE id=?',
+    [hash, req.user.id]);
+  const updated = await db.get('SELECT * FROM users WHERE id=?', [req.user.id]);
+  // Re-issue this session's cookie with the new token version so the user
+  // stays logged in here, while every other session is invalidated.
+  setAuthCookie(res, updated.id, updated.token_version);
+  res.json({ ok: true, user: publicUser(updated) });
+}));
+
+// ---------- admin (ADMIN_EMAIL accounts only) ----------
+app.get('/api/admin/stats', requireAuth, requireAdmin, h(async (req, res) => {
+  const dayAgo = days => new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
+  const count = async (sql, args = []) => (await db.get(sql, args)).n;
+  res.json({
+    total_users: await count('SELECT COUNT(*) AS n FROM users'),
+    users_today: await count('SELECT COUNT(*) AS n FROM users WHERE substr(created_at,1,10)=?', [today()]),
+    users_7d: await count('SELECT COUNT(*) AS n FROM users WHERE substr(created_at,1,10)>=?', [dayAgo(6)]),
+    users_30d: await count('SELECT COUNT(*) AS n FROM users WHERE substr(created_at,1,10)>=?', [dayAgo(29)]),
+    total_transactions: await count('SELECT COUNT(*) AS n FROM transactions'),
+    total_budgets: await count('SELECT COUNT(*) AS n FROM budgets'),
+    total_goals: await count('SELECT COUNT(*) AS n FROM goals'),
+    total_recurring: await count('SELECT COUNT(*) AS n FROM recurring'),
+  });
+}));
+app.get('/api/admin/users', requireAuth, requireAdmin, h(async (req, res) => {
+  // Explicit column list: password hashes are never selected or returned.
+  const users = await db.all(`SELECT u.id, u.name, u.email, u.created_at,
+      (SELECT COUNT(*) FROM transactions t WHERE t.user_id=u.id) AS transaction_count
+    FROM users u ORDER BY u.created_at DESC, u.id DESC LIMIT 1000`);
+  res.json({ users: users.map(u => ({ ...u, is_admin: isAdmin(u.email) })) });
 }));
 
 // ---------- transactions ----------
@@ -553,7 +612,13 @@ app.put('/api/profile', requireAuth, h(async (req, res) => {
 app.get('/api/health', (req, res) => res.json({ ok: true, app: 'vaultly', database: db.engine }));
 app.get('*', (req, res) => {
   if (req.path.startsWith('/api/')) return res.status(404).json({ error: 'Not found.' });
-  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+  // On Vercel the CDN serves public/ and this fallback is never reached for
+  // page routes; locally/on Render it serves the SPA. If index.html is ever
+  // missing (e.g. inside a serverless bundle), answer 404 JSON instead of
+  // letting sendFile's error become a bare 500.
+  res.sendFile(path.join(__dirname, 'public', 'index.html'), err => {
+    if (err && !res.headersSent) res.status(404).json({ error: 'Not found.' });
+  });
 });
 
 // eslint-disable-next-line no-unused-vars
@@ -567,7 +632,7 @@ app.use((err, req, res, next) => {
 //  1. Directly (`npm start`, local or Render): create the schema, then listen.
 //  2. Required as a module (Vercel serverless via api/index.js): export the
 //     Express app as the request handler. There is no listen() and no
-//     startup phase — db.init() is lazy/idempotent and runs on first use.
+//     startup phase - db.init() is lazy/idempotent and runs on first use.
 if (require.main === module) {
   db.init()
     .then(() => app.listen(PORT, () => console.log(`[vaultly] Running at http://localhost:${PORT}`)))
@@ -578,7 +643,7 @@ if (require.main === module) {
       process.exit(1);
     });
 } else {
-  // Warm the schema creation on cold start; never crash the function for it —
+  // Warm the schema creation on cold start; never crash the function for it -
   // the first real request retries init and surfaces any error properly.
   db.init().catch(err => console.error('[vaultly] Database init failed:', err.message));
 }

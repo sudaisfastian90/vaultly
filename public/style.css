@@ -1,5 +1,5 @@
 /* ============================================================
-   Vaultly — Premium Fintech Design System
+   Vaultly - Premium Fintech Design System
    Linear / Stripe / Revolut inspired. No external fonts/CDN.
    ============================================================ */
 :root{
@@ -535,3 +535,39 @@ button.tx-row:active{transform:scale(.99)}
   .line-path{stroke-dashoffset:0}
   .progress>i::after{display:none}
 }
+
+/* ---------- profile / admin ---------- */
+.user-chip-main{
+  display:flex;align-items:center;gap:10px;flex:1;min-width:0;padding:0;
+  background:none;border:none;text-align:left;color:var(--text);cursor:pointer;border-radius:11px;
+  transition:opacity .15s ease;
+}
+.user-chip-main:hover{opacity:.82}
+.user-chip-main .who{min-width:0;flex:1}
+.user-chip-main .who b{display:block;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.user-chip-main .who span{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.avatar-btn{width:38px;height:38px;border:none;cursor:pointer;flex:none;
+  transition:transform .18s var(--ease-spring),box-shadow .18s ease}
+.avatar-btn:hover{transform:translateY(-1px) scale(1.05)}
+.avatar-btn:active{transform:scale(.95)}
+.avatar-lg{width:58px;height:58px;font-size:19px}
+.avatar-sm{width:34px;height:34px;font-size:12px}
+.profile-head{display:flex;gap:15px;align-items:center}
+.profile-who{min-width:0}
+.profile-who h2{margin:0 0 3px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.table-wrap{overflow-x:auto}
+.admin-table{width:100%;border-collapse:collapse;font-size:14px}
+.admin-table th{
+  text-align:left;font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.09em;
+  color:var(--faint);padding:13px 10px;border-bottom:1px solid var(--border);white-space:nowrap;
+}
+.admin-table td{padding:12px 10px;border-bottom:1px solid var(--border);vertical-align:middle;white-space:nowrap}
+.admin-table tbody tr{transition:background .15s ease}
+.admin-table tbody tr:hover{background:var(--surface2)}
+.admin-table tbody tr:last-child td{border-bottom:none}
+.admin-table .num{text-align:right}
+.admin-user{display:flex;align-items:center;gap:11px;min-width:0}
+.admin-user-who{min-width:0}
+.admin-user-who b{font-size:14px}
+.admin-user-who span{display:block;font-size:12.5px;color:var(--muted)}
+.admin-user-who .pill{display:inline-block}
