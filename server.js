@@ -266,28 +266,66 @@ function resetEmailHtml(name, link) {
 </body></html>`;
 }
 
+// EMAIL_FROM may be "Vaultly <addr@example.com>" or a bare address.
+// Brevo needs the bare verified sender address plus a display name.
+function parseEmailFrom(value) {
+  const raw = String(value || '').trim();
+  const match = raw.match(/^(.*?)\s*<\s*([^<>\s]+@[^<>\s]+)\s*>$/);
+  if (match) return { name: match[1].replace(/^"|"$/g, '').trim() || 'Vaultly', email: match[2] };
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw)) return { name: 'Vaultly', email: raw };
+  return { name: 'Vaultly', email: '' };
+}
+
 async function sendResetEmail(user, link) {
-  const apiKey = process.env.RESEND_API_KEY;
-  if (!apiKey) {
+  const subject = 'Reset your Vaultly password';
+  const html = resetEmailHtml(user.name, link);
+  const text = `Hi ${user.name || 'there'},\n\nWe received a request to reset the password for your Vaultly account.\nOpen this link to choose a new password (it expires in 1 hour and works only once):\n\n${link}\n\nIf you did not ask for this, you can safely ignore this email. Your password will not change.\n\nVaultly`;
+  // Provider priority: Brevo first (its free plan can email any user from a
+  // verified sender address, no domain needed), then Resend, then the log
+  // fallback below. See README Step 4 for setup.
+  const brevoKey = process.env.BREVO_API_KEY;
+  const resendKey = process.env.RESEND_API_KEY;
+  if (!brevoKey && !resendKey) {
     // No email service configured yet. Do not fail the request: log the
     // link with a clear marker so the owner can find it in the hosting
     // logs (Vercel: Project -> Logs) and pass it to the user as an
-    // interim. Set RESEND_API_KEY to send real emails (see README).
+    // interim. Set BREVO_API_KEY to send real emails (see README).
     console.log(`[vaultly] PASSWORD RESET LINK (email not configured) for ${user.email}: ${link}`);
     return;
   }
   try {
-    const res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        from: process.env.EMAIL_FROM || 'Vaultly <onboarding@resend.dev>',
-        to: [user.email],
-        subject: 'Reset your Vaultly password',
-        html: resetEmailHtml(user.name, link),
-        text: `Hi ${user.name || 'there'},\n\nWe received a request to reset the password for your Vaultly account.\nOpen this link to choose a new password (it expires in 1 hour and works only once):\n\n${link}\n\nIf you did not ask for this, you can safely ignore this email. Your password will not change.\n\nVaultly`,
-      }),
-    });
+    let res;
+    if (brevoKey) {
+      const sender = parseEmailFrom(process.env.EMAIL_FROM_ADDRESS || process.env.EMAIL_FROM);
+      if (!sender.email) {
+        console.error('[vaultly] Password reset email failed: EMAIL_FROM must be the verified Brevo sender address (see README).');
+        console.log(`[vaultly] PASSWORD RESET LINK (email send failed) for ${user.email}: ${link}`);
+        return;
+      }
+      res = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: { 'api-key': brevoKey, 'Content-Type': 'application/json', 'Accept': 'application/json' },
+        body: JSON.stringify({
+          sender: { email: sender.email, name: sender.name },
+          to: [{ email: user.email }],
+          subject,
+          htmlContent: html,
+          textContent: text,
+        }),
+      });
+    } else {
+      res = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${resendKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          from: process.env.EMAIL_FROM || 'Vaultly <onboarding@resend.dev>',
+          to: [user.email],
+          subject,
+          html,
+          text,
+        }),
+      });
+    }
     if (!res.ok) {
       const detail = await res.text().catch(() => '');
       console.error(`[vaultly] Password reset email failed (${res.status}): ${detail.slice(0, 300)}`);

@@ -123,42 +123,59 @@ Notes:
   says `"database":"sqlite"`, the `DATABASE_URL` variable is missing — add
   it and redeploy.
 
-### Step 4 — Turn on "Forgot password" emails (Resend, free)
+### Step 4: Turn on "Forgot password" emails for every user (Brevo, free)
 
 The login page has a **Forgot password?** link. For the reset email to
-actually reach users, connect the free email service Resend:
+reach **every** user for free, without buying or verifying a domain,
+connect the free email service **Brevo**. Brevo lets you send from your
+own verified email address to anyone.
 
-1. Go to [resend.com](https://resend.com) and click **Sign Up** (free
-   plan, no credit card). Verify your email if asked.
-2. In the Resend dashboard, open **API Keys** in the left menu, click
-   **Create API Key**, give it a name like `vaultly`, and click **Add**.
-   Copy the key (it starts with `re_`). You only see it once.
-3. In Vercel, open your project → **Settings** → **Environment
-   Variables** and add:
-   - `RESEND_API_KEY` = the key you just copied
+1. Go to [brevo.com](https://www.brevo.com) and sign up for the free
+   plan (no credit card). Confirm your account email if Brevo asks.
+2. Verify your sender address: in Brevo open **Settings** (your name or
+   the gear icon), then **Senders, Domains & Dedicated IPs** (in some
+   layouts just **Senders**), click **Add a sender**, enter a name like
+   `Vaultly` and **your own email address** (for example your Gmail),
+   and save. Brevo sends a verification email to that inbox: open it
+   and click the confirmation link. The sender must show as verified.
+3. Create an API key: in Brevo open **SMTP & API** (under Settings in
+   some layouts), go to the **API Keys** tab, click **Generate a new
+   API key**, name it `vaultly`, and copy the key (it starts with
+   `xkeysib-`). You only see it once, and never paste it into chat.
+4. In Vercel, open your project, then **Settings**, then **Environment
+   Variables**, and add:
+   - `BREVO_API_KEY` = the key you just copied
+   - `EMAIL_FROM` = your verified sender email from step 2, exactly as
+     verified (for example `you@gmail.com`)
    - `APP_URL` = your public link, for example
      `https://vaultly-alpha-eosin.vercel.app` (no slash at the end)
-4. Redeploy so the new variables take effect: **Deployments** → **⋯**
-   menu on the latest deployment → **Redeploy**.
-5. Test it: open your site, click **Forgot password?**, enter your
-   account email, and check your inbox for "Reset your Vaultly password".
+5. Redeploy so the new variables take effect: **Deployments**, then the
+   **...** menu on the latest deployment, then **Redeploy**.
+6. Test it with a **different** email than your own: register a test
+   account with another email address, log out, click **Forgot
+   password?**, enter that email, and check that inbox (and its spam
+   folder) for "Reset your Vaultly password".
 
 Important limits, honestly:
 
-- Resend's free plan includes a monthly sending allowance that is plenty
-  for password resets on a personal launch; check resend.com/pricing for
-  the current numbers.
-- Until you verify your own domain in Resend (**Domains** → **Add
-  Domain**, then add the DNS records it shows), emails are sent from
-  Resend's shared `onboarding@resend.dev` address, which Resend only
-  delivers to your own Resend account email. So for real users to receive
-  reset emails, verify a domain you own and set
-  `EMAIL_FROM=Vaultly <no-reply@yourdomain.com>` in Vercel, then redeploy.
-- If `RESEND_API_KEY` is not set at all, no email is sent. Instead the
-  reset link is written to the server logs: in Vercel open your project →
-  **Logs** and search for `PASSWORD RESET LINK`. You can copy that link
-  and send it to the user yourself as an interim. Treat log links like
-  passwords: anyone with the link can reset that account within 1 hour.
+- Brevo's free plan has a daily sending allowance. It is normally
+  plenty for password resets on a personal launch; check Brevo's
+  pricing page for the current number before you rely on it.
+- Because the email comes from a personal address instead of your own
+  domain, some inboxes may put it in spam at first. Ask users to check
+  spam, and marking it "not spam" helps future emails.
+- If neither `BREVO_API_KEY` nor `RESEND_API_KEY` is set, no email is
+  sent. Instead the reset link is written to the server logs: in Vercel
+  open your project, then **Logs**, and search for
+  `PASSWORD RESET LINK`. You can copy that link and send it to the user
+  yourself as an interim. The same log fallback happens if sending
+  fails. Treat log links like passwords: anyone with the link can reset
+  that account within 1 hour.
+- Resend is still supported as an alternative (`RESEND_API_KEY`), and
+  Brevo is used first if both keys are set. But until you verify your
+  own domain in Resend, Resend only delivers to your own Resend account
+  email, so real users will not receive reset emails through Resend.
+  That is why Brevo is the recommended setup above.
 
 How the reset flow protects accounts: the emailed link contains a random
 token, only its SHA-256 hash is stored in the database, it expires after
@@ -190,9 +207,11 @@ PostgreSQL also works as the database — copy its connection string
   all your other devices.
 - **Forgot password:** the login page links to a reset form that emails a
   one-time reset link (expires in 1 hour, stored only as a hash, resetting
-  logs out every device). Email is sent through Resend when
-  `RESEND_API_KEY` is set; see Step 4 above for the exact setup and the
-  no-email interim (link in the server logs).
+  logs out every device). Email is sent through Brevo when
+  `BREVO_API_KEY` is set (free, reaches every user, no domain needed),
+  otherwise through Resend when `RESEND_API_KEY` is set; see Step 4
+  above for the exact setup and the no-email interim (link in the
+  server logs).
 - **Admin Panel:** the account whose email is set in the `ADMIN_EMAIL`
   environment variable sees an Admin Panel with total users, new signups
   (today / 7 days / 30 days), platform totals and a searchable user list.
